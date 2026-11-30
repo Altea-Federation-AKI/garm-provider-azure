@@ -149,7 +149,6 @@ The image must fit the VM the provider creates:
 
 The `os_name` and `os_version` tags of the VM are empty for gallery images, as before.
 
-
 Each VM is created in it's own resource group with it's own virtual network, separate from all other runners.
 
 ## Tweaking the provider
@@ -166,7 +165,21 @@ To this end, this provider supports the following extra specs schema:
 	"properties": {
 		"spot": {
 			"type": "boolean",
-			"description": "Launch the VM as an Azure Spot VM. Defaults to false; eviction deletes the VM."
+			"description": "Launch the VM as an Azure Spot VM. Shorthand for priority Spot; defaults to false."
+		},
+		"priority": {
+			"type": "string",
+			"enum": ["Regular", "Spot"],
+			"description": "VM priority: Regular (default) or Spot."
+		},
+		"eviction_policy": {
+			"type": "string",
+			"enum": ["Delete", "Deallocate"],
+			"description": "Eviction policy of a Spot VM. Default is Delete. Only valid with priority Spot."
+		},
+		"max_price": {
+			"type": "number",
+			"description": "Maximum price per hour in US dollars of a Spot VM: -1 (default) caps it at the pay-as-you-go price; otherwise a value greater than 0. Only valid with priority Spot."
 		},
 		"allocate_public_ip": {
 			"type": "boolean",
@@ -299,10 +312,24 @@ An example extra specs json would look like this:
 }
 ```
 
-Set `spot` to `true` to request an Azure Spot VM. The provider sets the
-eviction policy to `Delete` and `maxPrice` to `-1`, Azure's on-demand price
-ceiling. This does not guarantee Spot capacity or a particular price; Azure
-may evict the VM when capacity is unavailable.
+### Spot VMs
+
+Without the extra specs below, VMs are regular (pay-as-you-go) VMs and the request sent to Azure is the same as in earlier versions.
+
+| Extra spec | Values | Default |
+|---|---|---|
+| `priority` | `"Regular"`, `"Spot"` | `"Regular"` |
+| `eviction_policy` | `"Delete"`, `"Deallocate"` | `"Delete"` (Spot only) |
+| `max_price` | `-1` or a price per hour in US dollars greater than 0 | `-1` (Spot only) |
+| `spot` | `true`, `false`; `true` is the same as `"priority": "Spot"` | `false` |
+
+`eviction_policy` and `max_price` are rejected unless the VM is a Spot VM, and `"spot": true` is rejected together with `"priority": "Regular"`. `max_price: -1` caps the price at the pay-as-you-go price of the size, so the VM is never evicted for price, only for capacity. Spot does not guarantee capacity: creation fails when there is no Spot capacity or Spot vCPU quota (`Standard Low Priority vCPUs` / spot quota of the region), and Azure may evict the VM at any time with 30 seconds of notice.
+
+Use `Delete` for runners: an evicted VM is deleted (in shared resource group mode its OS disk and NIC go with it), and garm then sees the instance as gone. `Deallocate` keeps a stopped VM whose disk is still billed, and it is rejected with `use_ephemeral_storage`, which Azure supports only with `Delete`.
+
+```json
+{"priority": "Spot", "eviction_policy": "Delete", "max_price": -1}
+```
 
 To set it on an existing pool, simply run:
 

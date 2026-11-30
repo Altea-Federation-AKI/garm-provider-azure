@@ -102,8 +102,66 @@ func newExtraSpecsFromBootstrapData(data params.BootstrapInstance) (*extraSpecs,
 	return spec, nil
 }
 
+const (
+	priorityRegular = string(armcompute.VirtualMachinePriorityTypesRegular)
+	prioritySpot    = string(armcompute.VirtualMachinePriorityTypesSpot)
+	// defaultSpotMaxPrice caps the price of a Spot VM at the pay-as-you-go price.
+	defaultSpotMaxPrice float64 = -1
+)
+
+// spotSettings resolves spot, priority, eviction_policy and max_price into
+// whether the VM is a Spot VM, its eviction policy and its max price. Without
+// any of them the VM is a regular VM, exactly as before.
+func (e *extraSpecs) spotSettings() (bool, armcompute.VirtualMachineEvictionPolicyTypes, float64, error) {
+	spot := e.Spot
+	switch e.Priority {
+	case "":
+	case prioritySpot:
+		spot = true
+	case priorityRegular:
+		if e.Spot {
+			return false, "", 0, fmt.Errorf("spot: true conflicts with priority %q", e.Priority)
+		}
+	default:
+		return false, "", 0, fmt.Errorf("invalid priority %q: must be %q or %q", e.Priority, priorityRegular, prioritySpot)
+	}
+
+	if !spot {
+		if e.EvictionPolicy != "" {
+			return false, "", 0, fmt.Errorf("eviction_policy is only valid with priority %q", prioritySpot)
+		}
+		if e.MaxPrice != nil {
+			return false, "", 0, fmt.Errorf("max_price is only valid with priority %q", prioritySpot)
+		}
+		return false, "", 0, nil
+	}
+
+	evictionPolicy := armcompute.VirtualMachineEvictionPolicyTypesDelete
+	switch armcompute.VirtualMachineEvictionPolicyTypes(e.EvictionPolicy) {
+	case "":
+	case armcompute.VirtualMachineEvictionPolicyTypesDelete, armcompute.VirtualMachineEvictionPolicyTypesDeallocate:
+		evictionPolicy = armcompute.VirtualMachineEvictionPolicyTypes(e.EvictionPolicy)
+	default:
+		return false, "", 0, fmt.Errorf("invalid eviction_policy %q: must be %q or %q", e.EvictionPolicy,
+			armcompute.VirtualMachineEvictionPolicyTypesDelete, armcompute.VirtualMachineEvictionPolicyTypesDeallocate)
+	}
+
+	maxPrice := defaultSpotMaxPrice
+	if e.MaxPrice != nil {
+		maxPrice = *e.MaxPrice
+		if maxPrice != defaultSpotMaxPrice && maxPrice <= 0 {
+			return false, "", 0, fmt.Errorf("invalid max_price %v: must be -1 or greater than 0", maxPrice)
+		}
+	}
+
+	return true, evictionPolicy, maxPrice, nil
+}
+
 type extraSpecs struct {
-	Spot                     bool                                      `json:"spot,omitempty" jsonschema:"description=Launch the VM as an Azure Spot VM."`
+	Spot                     bool                                      `json:"spot,omitempty" jsonschema:"description=Launch the VM as an Azure Spot VM. Shorthand for priority Spot; defaults to false."`
+	Priority                 string                                    `json:"priority,omitempty" jsonschema:"enum=Regular,enum=Spot,description=VM priority: Regular (default) or Spot."`
+	EvictionPolicy           string                                    `json:"eviction_policy,omitempty" jsonschema:"enum=Delete,enum=Deallocate,description=Eviction policy of a Spot VM. Default is Delete. Only valid with priority Spot."`
+	MaxPrice                 *float64                                  `json:"max_price,omitempty" jsonschema:"description=Maximum price per hour in US dollars of a Spot VM: -1 (default) caps it at the pay-as-you-go price; otherwise a value greater than 0. Only valid with priority Spot."`
 	AllocatePublicIP         bool                                      `json:"allocate_public_ip,omitempty" jsonschema:"description=Allocate a public IP to the VM."`
 	OpenInboundPorts         map[armnetwork.SecurityRuleProtocol][]int `json:"open_inbound_ports,omitempty" jsonschema:"description=A map of protocol to list of inbound ports to open."`
 	StorageAccountType       armcompute.StorageAccountTypes            `json:"storage_account_type,omitempty" jsonschema:"description=Azure storage account type. Default is Standard_LRS."`
@@ -184,6 +242,11 @@ func GetRunnerSpecFromBootstrapParams(data params.BootstrapInstance, controllerI
 		return nil, fmt.Errorf("error loading extra specs: %w", err)
 	}
 
+	spot, evictionPolicy, maxPrice, err := extraSpecs.spotSettings()
+	if err != nil {
+		return nil, fmt.Errorf("invalid spot settings: %w", err)
+	}
+
 	// VirtualNetworkCIDR will be set to default, config value or extraSpecs value,
 	// in that order of precedence.
 	virtualNetworkCIDR := defaultVirtualNetworkCIDR
@@ -208,7 +271,9 @@ func GetRunnerSpecFromBootstrapParams(data params.BootstrapInstance, controllerI
 
 	spec := &RunnerSpec{
 		VMSize:                   data.Flavor,
-		Spot:                     extraSpecs.Spot,
+		Spot:                     spot,
+		EvictionPolicy:           evictionPolicy,
+		MaxPrice:                 maxPrice,
 		AllocatePublicIP:         extraSpecs.AllocatePublicIP,
 		OpenInboundPorts:         extraSpecs.OpenInboundPorts,
 		AdminUsername:            appdefaults.DefaultUser,
@@ -265,8 +330,12 @@ func GetRunnerSpecFromBootstrapParams(data params.BootstrapInstance, controllerI
 }
 
 type RunnerSpec struct {
-	VMSize                   string
-	Spot                     bool
+	VMSize string
+	Spot   bool
+	// EvictionPolicy and MaxPrice apply only to Spot VMs. Empty and 0 mean
+	// the defaults: Delete and -1 (at most the pay-as-you-go price).
+	EvictionPolicy           armcompute.VirtualMachineEvictionPolicyTypes
+	MaxPrice                 float64
 	AllocatePublicIP         bool
 	AdminUsername            string
 	StorageAccountType       armcompute.StorageAccountTypes
@@ -317,6 +386,10 @@ func (r RunnerSpec) Validate() error {
 
 	if err := config.ValidateVnetSubnet(r.VnetSubnetID); err != nil {
 		return fmt.Errorf("invalid vnet subnet id: %w", err)
+	}
+
+	if r.Spot && r.UseEphemeralStorage && r.EvictionPolicy == armcompute.VirtualMachineEvictionPolicyTypesDeallocate {
+		return fmt.Errorf("eviction_policy Deallocate is not supported with ephemeral OS disks: use Delete")
 	}
 
 	if r.ResourceGroup != "" {
@@ -581,9 +654,18 @@ func (r RunnerSpec) GetNewVMProperties(networkInterfaceID string, sizeSpec VMSiz
 		SecurityProfile: securityProfile,
 	}
 	if r.Spot {
-		maxPrice := float64(-1)
+		// Without Spot, Priority, EvictionPolicy and BillingProfile stay nil,
+		// so the request is the same as before Spot support.
+		evictionPolicy := r.EvictionPolicy
+		if evictionPolicy == "" {
+			evictionPolicy = armcompute.VirtualMachineEvictionPolicyTypesDelete
+		}
+		maxPrice := r.MaxPrice
+		if maxPrice == 0 {
+			maxPrice = defaultSpotMaxPrice
+		}
 		properties.Priority = to.Ptr(armcompute.VirtualMachinePriorityTypesSpot)
-		properties.EvictionPolicy = to.Ptr(armcompute.VirtualMachineEvictionPolicyTypesDelete)
+		properties.EvictionPolicy = to.Ptr(evictionPolicy)
 		properties.BillingProfile = &armcompute.BillingProfile{MaxPrice: &maxPrice}
 	}
 
