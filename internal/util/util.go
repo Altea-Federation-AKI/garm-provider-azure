@@ -33,23 +33,27 @@ const (
 )
 
 var (
+	// GARM (v0.2.x and main) accepts from a provider only running, error, stopped and unknown
+	// (runner/providers/util.IsValidProviderStatus). Any other value makes GARM drop the whole
+	// reconciliation round of the scale set ("invalid status returned (pending_create)"), so the
+	// transitional Azure states are reported as unknown.
 	powerStateMap = map[string]string{
 		"PowerState/deallocated":  "stopped",
 		"PowerState/deallocating": "stopped",
 		"PowerState/running":      "running",
-		"PowerState/starting":     "pending_create",
+		"PowerState/starting":     "unknown",
 		"PowerState/stopped":      "stopped",
 		"PowerState/stopping":     "stopped",
 		"PowerState/unknown":      "unknown",
 	}
 
 	provisioningStateMap = map[string]string{
-		"Creating":  "pending_create",
-		"Updating":  "pending_create",
-		"Migrating": "pending_create",
+		"Creating":  "unknown",
+		"Updating":  "unknown",
+		"Migrating": "unknown",
 		"Failed":    "error",
 		"Succeeded": "running",
-		"Deleting":  "pending_delete",
+		"Deleting":  "unknown",
 	}
 )
 

@@ -193,7 +193,7 @@ func TestAzurePowerStateToGarmPowerState(t *testing.T) {
 					ProvisioningState: to.Ptr("Creating"),
 				},
 			},
-			want: "pending_create",
+			want: "unknown",
 		},
 		{
 			name: "unknown",
@@ -406,5 +406,21 @@ func TestAzureInstanceToParamsInstance(t *testing.T) {
 			}
 			assert.Equal(t, tt.want, got)
 		})
+	}
+}
+
+// GARM accepts from a provider only these statuses (runner/providers/util.IsValidProviderStatus in
+// cloudbase/garm v0.2.x and main); anything else makes it drop the scale set reconciliation round.
+func TestStatusMapsOnlyGARMValidValues(t *testing.T) {
+	valid := map[string]bool{"running": true, "error": true, "stopped": true, "unknown": true}
+	for state, status := range powerStateMap {
+		if !valid[status] {
+			t.Errorf("powerStateMap[%q] = %q, not accepted by GARM", state, status)
+		}
+	}
+	for state, status := range provisioningStateMap {
+		if !valid[status] {
+			t.Errorf("provisioningStateMap[%q] = %q, not accepted by GARM", state, status)
+		}
 	}
 }
