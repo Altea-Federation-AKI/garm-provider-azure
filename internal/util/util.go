@@ -80,12 +80,50 @@ type ImageDetails struct {
 	Version     string
 }
 
+// galleryProviderSegment marks the resource ID of an Azure Compute Gallery image.
+const galleryProviderSegment = "/providers/microsoft.compute/galleries/"
+
+// validateGalleryImageID checks the resource ID of an Azure Compute Gallery
+// image, either an image version or an image definition (latest version):
+//
+//	/subscriptions/<sub>/resourceGroups/<rg>/providers/Microsoft.Compute/galleries/<gallery>/images/<definition>
+//	/subscriptions/<sub>/resourceGroups/<rg>/providers/Microsoft.Compute/galleries/<gallery>/images/<definition>/versions/<version>
+func validateGalleryImageID(id string) error {
+	invalid := fmt.Errorf("invalid gallery image ID %q: expected /subscriptions/<sub>/resourceGroups/<rg>/providers/Microsoft.Compute/galleries/<gallery>/images/<definition>[/versions/<version>]", id)
+	// key/value pairs: subscriptions/<sub>, resourceGroups/<rg>, providers/Microsoft.Compute,
+	// galleries/<gallery>, images/<definition> and optionally versions/<version>.
+	segments := strings.Split(strings.TrimPrefix(id, "/"), "/")
+	if len(segments) != 10 && len(segments) != 12 {
+		return invalid
+	}
+	keys := []string{"subscriptions", "resourceGroups", "providers", "galleries", "images", "versions"}
+	for i := 0; i < len(segments); i += 2 {
+		if !strings.EqualFold(segments[i], keys[i/2]) || segments[i+1] == "" {
+			return invalid
+		}
+	}
+	if !strings.EqualFold(segments[5], "Microsoft.Compute") {
+		return invalid
+	}
+	return nil
+}
+
 func URNToImageDetails(urn string) (ImageDetails, error) {
+	if urn == "" {
+		return ImageDetails{}, fmt.Errorf("invalid image URN: empty")
+	}
 	// Gallery reference
 	if urn[0] == '/' {
 		// One of:
 		// /CommunityGalleries/<gallery>/Images/<name>/Versions/<version>
 		// /subscriptions/<subscription>/resourceGroups/<group>/providers/Microsoft.Compute/galleries/<gallery>/images/<name>/versions/<version>
+		// /subscriptions/<subscription>/resourceGroups/<group>/providers/Microsoft.Compute/galleries/<gallery>/images/<name> (latest version)
+		// any other resource ID (e.g. a managed image) is passed through as is.
+		if strings.Contains(strings.ToLower(urn), galleryProviderSegment) {
+			if err := validateGalleryImageID(urn); err != nil {
+				return ImageDetails{}, err
+			}
+		}
 		return ImageDetails{
 			ID:          urn,
 			IsCommunity: strings.HasPrefix(urn, "/CommunityGalleries/"),

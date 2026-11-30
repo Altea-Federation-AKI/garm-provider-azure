@@ -128,6 +128,28 @@ garm-cli pool create \
 
 Always find a recent image to use. For example to see available Debian images, run something like `az vm image list --all --publisher Debian --offer debian-11 --all | less`.
 
+### Images from an Azure Compute Gallery
+
+Instead of a marketplace URN (`Publisher:Offer:Sku:Version`), `--image` accepts the resource ID of an image in an Azure Compute Gallery:
+
+* an image version: `/subscriptions/<sub>/resourceGroups/<rg>/providers/Microsoft.Compute/galleries/<gallery>/images/<definition>/versions/<version>`;
+* an image definition, for its latest version: `/subscriptions/<sub>/resourceGroups/<rg>/providers/Microsoft.Compute/galleries/<gallery>/images/<definition>`.
+
+The ID is passed to Azure as `imageReference.id`. A malformed gallery ID (for example `.../versions/` without a version) is rejected when the runner is created. Community gallery IDs (`/CommunityGalleries/...`) and other resource IDs, such as managed images, are passed through as before.
+
+The provider identity needs to read the image: the built-in role `Compute Gallery Image Reader` (`Microsoft.Compute/galleries/images/read` and `Microsoft.Compute/galleries/images/versions/read`) on the image definition is enough, both for a version ID and for the latest version. `Virtual Machine Contributor` does not include it.
+
+The image must fit the VM the provider creates:
+
+* **generalized** image (`osState: Generalized`) with cloud-init: the provider always sets the OS profile (admin user, SSH key, custom data), which Azure rejects for specialized images;
+* the OS type of the image definition matches the pool `--os-type`, its architecture matches `--os-arch`, and its Hyper-V generation is supported by the flavor (v6 sizes such as `Standard_D2ds_v6` run only `V2` images);
+* the security type of the image definition matches the extra specs: `TrustedLaunch` requires `"trustedlaunch": true`, `ConfidentialVM` requires `"confidential": true`, while `TrustedLaunchSupported` (or no security type) works with or without `trustedlaunch`;
+* the image version is replicated to the provider `location`; with an image definition ID, Azure picks the highest version not marked `excludeFromLatest`;
+* the image has no purchase plan: the provider does not send `plan`.
+
+The `os_name` and `os_version` tags of the VM are empty for gallery images, as before.
+
+
 Each VM is created in it's own resource group with it's own virtual network, separate from all other runners.
 
 ## Tweaking the provider
